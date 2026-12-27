@@ -13,30 +13,23 @@ import {
 export const NEW_WINDOW_ARGS = ["--new-window", "--t3code-new-window"];
 export const DEFAULT_SHORTCUT_ACCELERATOR = "CmdOrCtrl+Alt+N";
 
-const EFFECT_CATCH_CAUSE_PATTERNS = [
-  /\b(catchCause(?:\$\d+)?)\s*=\s*\/\*\s*#__PURE__\s*\*\/\s*dual\(2,\s*\([^)]*\)\s*=>\s*catchCauseUnary/,
-];
-
-const CATCH_CAUSE_USAGE_PATTERNS = [
-  /\.pipe\((catchCause(?:\$\d+)?)\(\(cause\)\s*=>\s*logWarning(?:\$\d+)?\(/,
-];
-
 const LOG_WARNING_USAGE_PATTERNS = [
-  /\.pipe\(catchCause(?:\$\d+)?\(\(cause\)\s*=>\s*(logWarning(?:\$\d+)?)\(/,
+  /\b(logWarning(?:\$\d+)?)\(/,
 ];
 
-function resolveCatchCauseSymbol(fullSource, scopeText) {
-  return resolveEffectSymbol(fullSource, scopeText, "catchCause", {
-    scopeUsagePatterns: CATCH_CAUSE_USAGE_PATTERNS,
-    canonicalPatterns: EFFECT_CATCH_CAUSE_PATTERNS,
-  });
-}
-
-function resolveLogWarningSymbol(fullSource, scopeText) {
-  return resolveEffectSymbol(fullSource, scopeText, "logWarning", {
+function resolveLogWarningSymbol(scopeText) {
+  return resolveEffectSymbol("", scopeText, "logWarning", {
     scopeUsagePatterns: LOG_WARNING_USAGE_PATTERNS,
     allowAnyScopeIdentifier: true,
   });
+}
+
+function resolveScopedSymbol(scopeText, baseName, fallback = baseName) {
+  return (
+    resolveEffectSymbol("", scopeText, baseName, {
+      allowAnyScopeIdentifier: true,
+    }) ?? fallback
+  );
 }
 
 /**
@@ -90,10 +83,11 @@ export function applyElectronWindowMultiPatch(source) {
 
   const currentVar = updateBlock.match[1];
   const noneFn = returnNoneMatch.match[1];
+  const someFn = resolveScopedSymbol(mod.text, "some");
   const replacement =
     `${marker}` +
     `const __t3NextMain = electron.BrowserWindow.getAllWindows().find((candidate) => candidate !== ${currentVar}.value && !candidate.isDestroyed() && !auxiliaryWindows.has(candidate)); ` +
-    `return __t3NextMain ? some(__t3NextMain) : ${noneFn}();`;
+    `return __t3NextMain ? ${someFn}(__t3NextMain) : ${noneFn}();`;
 
   const updated = applySpanEdits(source, [
     { start: returnNoneMatch.start, end: returnNoneMatch.end, replacement },
@@ -131,7 +125,7 @@ export function applyPreviewManagerMultiPatch(source) {
   const setMainStmt = setMainBlock
     ? findUniqueMatch(
         setMainBlock.body,
-        /yield\* (set(?:\$\d+)?)\(mainWindowRef, some\(window\)\);/,
+        /yield\* (set(?:\$\d+)?)\(mainWindowRef, (some(?:\$\d+)?)\(window\)\);/,
         setMainBlock.bodyStart,
       )
     : null;
@@ -204,6 +198,9 @@ export function applyPreviewManagerMultiPatch(source) {
   const noneFn = refMatch.match[2];
   const getFn = throttleGetMatch.match[1];
   const setFn = setMainStmt.match[1];
+  const someFn = setMainStmt.match[2];
+  const isSomeFn = resolveScopedSymbol(mod.text, "isSome");
+  const isNoneFn = resolveScopedSymbol(mod.text, "isNone");
   const allFn = setMainCleanupMatch.match[1];
   const ignoreFn = setMainCleanupMatch.match[2];
   const voiceGetFn = voiceForwardMatch.match[1];
@@ -228,7 +225,7 @@ export function applyPreviewManagerMultiPatch(source) {
         `\t\t}\n` +
         `\t\tif (mainWindows.size === 0) {\n` +
         `\t\t\tconst mainWindow = yield* ${getFn}(mainWindowRef);\n` +
-        `\t\t\tif (isSome(mainWindow)) yield* setWindowBackgroundThrottling(mainWindow.value, enabled);\n` +
+        `\t\t\tif (${isSomeFn}(mainWindow)) yield* setWindowBackgroundThrottling(mainWindow.value, enabled);\n` +
         `\t\t}\n\t`,
     },
     {
@@ -236,7 +233,7 @@ export function applyPreviewManagerMultiPatch(source) {
       end: setMainEnd,
       replacement:
         `mainWindows.add(window);\n` +
-        `\t\t\tyield* ${setFn}(mainWindowRef, some(window));\n` +
+        `\t\t\tyield* ${setFn}(mainWindowRef, ${someFn}(window));\n` +
         `\t\t\tcurrentMainWindow = window;\n` +
         `\t\t\tframeCaptureWindowOpen = true;\n` +
         `\t\t\twindow.once("closed", () => {\n` +
@@ -246,7 +243,7 @@ export function applyPreviewManagerMultiPatch(source) {
         `\t\t\t\t\tif (currentMainWindow === window) {\n` +
         `\t\t\t\t\t\tconst nextWindow = mainWindows.values().next().value;\n` +
         `\t\t\t\t\t\tcurrentMainWindow = nextWindow;\n` +
-        `\t\t\t\t\t\trunFork(${setFn}(mainWindowRef, some(nextWindow)));\n` +
+        `\t\t\t\t\t\trunFork(${setFn}(mainWindowRef, ${someFn}(nextWindow)));\n` +
         `\t\t\t\t\t}\n` +
         `\t\t\t\t\treturn;\n` +
         `\t\t\t\t}\n` +
@@ -263,7 +260,7 @@ export function applyPreviewManagerMultiPatch(source) {
       start: registerIfBlock.start,
       end: registerIfBlock.end,
       replacement:
-        `const __t3HasHostWindow = mainWindows.size > 0 ? [...mainWindows].some((candidate) => !candidate.isDestroyed() && candidate.webContents === wc?.hostWebContents) : isNone(mainWindow) || wc?.hostWebContents === mainWindow.value.webContents;\n` +
+        `const __t3HasHostWindow = mainWindows.size > 0 ? [...mainWindows].some((candidate) => !candidate.isDestroyed() && candidate.webContents === wc?.hostWebContents) : ${isNoneFn}(mainWindow) || wc?.hostWebContents === mainWindow.value.webContents;\n` +
         `\t\tif (!wc || wc.isDestroyed() || wc.getType() !== "webview" || !__t3HasHostWindow)`,
     },
     {
@@ -271,8 +268,8 @@ export function applyPreviewManagerMultiPatch(source) {
       end: voiceForwardMatch.end,
       replacement:
         `const __t3HostWindow = wc.hostWebContents ? electron.BrowserWindow.fromWebContents(wc.hostWebContents) : null;\n` +
-        `\t\t\t\t\tconst window = __t3HostWindow && !__t3HostWindow.isDestroyed() ? some(__t3HostWindow) : yield* ${voiceGetFn}(mainWindowRef);\n` +
-        `\t\t\t\t\tif (isNone(window) || window.value.isDestroyed()) return;\n` +
+        `\t\t\t\t\tconst window = __t3HostWindow && !__t3HostWindow.isDestroyed() ? ${someFn}(__t3HostWindow) : yield* ${voiceGetFn}(mainWindowRef);\n` +
+        `\t\t\t\t\tif (${isNoneFn}(window) || window.value.isDestroyed()) return;\n` +
         `\t\t\t\t\tyield* attempt({\n` +
         `\t\t\t\t\t\toperation: "annotationVoice.forward",\n` +
         `\t\t\t\t\t\ttabId\n` +
@@ -345,6 +342,8 @@ export function applyWindowIpcMultiPatch(source) {
     };
   }
 
+  const someFn = resolveScopedSymbol(mod.text, "some");
+
   const edits = [
     {
       start: pasteGuard.start,
@@ -353,7 +352,7 @@ export function applyWindowIpcMultiPatch(source) {
         `${marker}\n` +
         `\t\tconst __t3SenderWindow = event === void 0 ? null : electron.BrowserWindow.fromWebContents(event.sender);\n` +
         `\t\tif (!__t3SenderWindow || __t3SenderWindow.isDestroyed() || __t3SenderWindow.webContents.id !== event.sender.id) return;\n` +
-        `\t\tconst window = some(__t3SenderWindow);`,
+        `\t\tconst window = ${someFn}(__t3SenderWindow);`,
     },
     {
       start: revealGuard.start,
@@ -402,7 +401,7 @@ export function applyWindowIpcMultiPatch(source) {
       end: readMediaGuard.end,
       replacement:
         `const __t3SenderWindow = event === void 0 ? null : electron.BrowserWindow.fromWebContents(event.sender);\n` +
-        `\t\tconst window = __t3SenderWindow && !__t3SenderWindow.isDestroyed() ? some(__t3SenderWindow) : null;\n` +
+        `\t\tconst window = __t3SenderWindow && !__t3SenderWindow.isDestroyed() ? ${someFn}(__t3SenderWindow) : null;\n` +
         `\t\tif (!__t3SenderWindow || __t3SenderWindow.isDestroyed() || __t3SenderWindow.webContents.id !== event.sender.id`,
     });
   }
@@ -527,6 +526,9 @@ export function applyDesktopWindowMultiPatch(source) {
   const getFn = createBoundsQuitMatch.match[1];
   const noneFn = createBoundsQuitMatch.match[2];
   const withSpanFn = createMainPipeMatch.match[1];
+  const someFn = resolveScopedSymbol(dwMod.text, "some");
+  const isSomeFn = resolveScopedSymbol(dwMod.text, "isSome");
+  const asVoidFn = resolveScopedSymbol(dwMod.text, "asVoid");
   const hasCloseThreadPopouts = /\bcloseThreadPopouts\(\);/.test(closedCallBlock.body);
   const hasRemoteHeaderOwner = /\bremoteRequestHeaderOwner === window\b/.test(closedCallBlock.body);
 
@@ -654,7 +656,7 @@ export function applyDesktopWindowMultiPatch(source) {
         `\t\t\tclearDevelopmentLoadRetry();\n` +
         `\t\t\tclearBoundsPersist();\n` +
         remoteHeaderCloseBlock +
-        `\t\t\trunPromise(electronWindow.clearMain(some(window)));\n` +
+        `\t\t\trunPromise(electronWindow.clearMain(${someFn}(window)));\n` +
         `\t\t});`,
     },
     {
@@ -665,7 +667,7 @@ export function applyDesktopWindowMultiPatch(source) {
         `\t\tif (yield* ${getFn}(desktopState.quitting)) return ${noneFn}();\n` +
         `\t\tif (yield* waitingForBackend) return ${noneFn}();\n` +
         `\t\tconst window = yield* createWindow({ cascade: true });\n` +
-        `\t\tif (isSome(window)) {\n` +
+        `\t\tif (${isSomeFn}(window)) {\n` +
         `\t\t\tyield* electronWindow.setMain(window.value);\n` +
         `\t\t\tmainClosedDuringStartup = false;\n` +
         `\t\t\tyield* logWindowInfo("new window created");\n` +
@@ -677,7 +679,7 @@ export function applyDesktopWindowMultiPatch(source) {
     {
       start: returnMatch.end,
       end: returnMatch.end,
-      replacement: `\n\t\topenNewWindow: openNewWindow.pipe(asVoid),`,
+      replacement: `\n\t\topenNewWindow: openNewWindow.pipe(${asVoidFn}),`,
     },
     {
       start: zoomMainRefMatch.start,
@@ -742,23 +744,18 @@ export function applySecondInstancePatch(source) {
     };
   }
 
-  const catchCauseFn = resolveCatchCauseSymbol(source, mod.text);
-  const logWarningFn = resolveLogWarningSymbol(source, mod.text);
-  if (!catchCauseFn || !logWarningFn) {
-    return {
-      status: "drift",
-      reason: `Could not resolve Effect helper symbols for second-instance (catchCause=${catchCauseFn}, logWarning=${logWarningFn})`,
-      content: source,
-    };
-  }
+  const logWarningFn = resolveLogWarningSymbol(mod.text);
+  const onError = logWarningFn
+    ? `Promise.resolve(runPromise(${logWarningFn}("Could not open new window", cause))).catch(() => {})`
+    : `console.warn("[t3code-new-window] Could not open new window", cause)`;
 
   const argvName = argvMatch[1];
   const injection =
     `${marker}` +
     `if (${argvName}?.some((value) => value === "--new-window" || value === "--t3code-new-window")) {\n` +
-    `\t\t\t\trunPromise(gen(function* () {\n` +
+    `\t\t\t\tPromise.resolve(runPromise(gen(function* () {\n` +
     `\t\t\t\t\tyield* (yield* DesktopWindow).openNewWindow;\n` +
-    `\t\t\t\t}).pipe(${catchCauseFn}((cause) => ${logWarningFn}("Could not open new window", cause))));\n` +
+    `\t\t\t\t}))).catch((cause) => { ${onError}; });\n` +
     `\t\t\t\treturn;\n` +
     `\t\t\t}\n\t\t\t`;
 
@@ -966,15 +963,6 @@ export function applyWindowShortcutNewWindowPatch(source, options = {}) {
     };
   }
 
-  const catchCauseFn = resolveCatchCauseSymbol(source, mod.text);
-  if (!catchCauseFn) {
-    return {
-      status: "drift",
-      reason: "Could not resolve Effect catchCause symbol for window-shortcut-new-window",
-      content: source,
-    };
-  }
-
   const injected =
     ` ${marker}\n` +
     `\t\t\tif (window.isDestroyed()) return;\n` +
@@ -986,7 +974,7 @@ export function applyWindowShortcutNewWindowPatch(source, options = {}) {
     `\t\t\tif (${inputVar}.type === "keyDown" && !${inputVar}.isComposing && Boolean(${inputVar}.control) === __t3ExpectCtrl && Boolean(${inputVar}.meta) === __t3ExpectMeta && Boolean(${inputVar}.alt) === __t3Shortcut.alt && Boolean(${inputVar}.shift) === __t3Shortcut.shift && __t3KeyMatches) {\n` +
     `\t\t\t\t${eventVar}.preventDefault();\n` +
     `\t\t\t\twindow.webContents.setIgnoreMenuShortcuts(true);\n` +
-    `\t\t\t\tif (!${inputVar}.isAutoRepeat) runPromise(openNewWindow.pipe(${catchCauseFn}((cause) => logWindowWarning("failed to open new window", { cause }))));\n` +
+    `\t\t\t\tif (!${inputVar}.isAutoRepeat) Promise.resolve(runPromise(openNewWindow)).catch((cause) => Promise.resolve(runPromise(logWindowWarning("failed to open new window", { cause }))).catch(() => {}));\n` +
     `\t\t\t\treturn;\n` +
     `\t\t\t}\n\t\t\t`;
 

@@ -149,6 +149,20 @@ rec {
 
       passthru = {
         inherit appimageContents patchedContents;
+      }
+      // lib.optionalAttrs (!strictPatches) {
+        strict = patchAppImagePackage {
+          inherit
+            pname
+            version
+            hash
+            url
+            enableDesktopAction
+            enableShortcut
+            shortcutAccelerator
+            ;
+          strictPatches = true;
+        };
       };
     };
 

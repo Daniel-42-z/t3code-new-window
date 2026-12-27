@@ -8,12 +8,16 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: auto-update-t3code-nix
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
@@ -48,19 +52,24 @@ jobs:
       - name: Verify unit tests and Nix builds (strict)
         if: steps.update.outputs.has_changes == 'true'
         run: |
-          nix shell nixpkgs#nodejs -c node --test tests/*.test.mjs
           nix flake check --print-build-logs
-          nix build .#t3code --print-build-logs
-          patched_contents=$(nix build .#t3code.patchedContents --no-link --print-out-paths)
-          orig_contents=$(nix build .#t3code.appimageContents --no-link --print-out-paths)
+          strict_out=$(nix build .#t3code.strict --no-link --print-out-paths)
+          app_version=$(jq -r '.appVersion' "$strict_out/share/t3code-new-window/patch-report.json")
+          echo "app_version=$app_version" >> "$GITHUB_ENV"
+
+      - name: Nightly canary check (non-blocking)
+        if: steps.update.outputs.has_changes == 'true'
+        continue-on-error: true
+        run: |
+          nightly_strict=$(nix build .#t3code-nightly.strict --no-link --print-out-paths --print-build-logs)
+          nightly_patched=$(nix build .#t3code-nightly.strict.patchedContents --no-link --print-out-paths)
+          nightly_orig=$(nix build .#t3code-nightly.strict.appimageContents --no-link --print-out-paths)
           nix shell nixpkgs#nodejs -c node scripts/verify-patch-report.mjs \
             --strict \
-            --desktop result/share/applications/t3code.desktop \
-            --appimage-dir "$patched_contents" \
-            --original-asar "$orig_contents/resources/app.asar" \
-            result/share/t3code-new-window/patch-report.json
-          app_version=$(jq -r '.appVersion' result/share/t3code-new-window/patch-report.json)
-          echo "app_version=$app_version" >> "$GITHUB_ENV"
+            --desktop "$nightly_strict/share/applications/t3code-nightly.desktop" \
+            --appimage-dir "$nightly_patched" \
+            --original-asar "$nightly_orig/resources/app.asar" \
+            "$nightly_strict/share/t3code-new-window/patch-report.json"
 
       - name: Commit and push update
         if: steps.update.outputs.has_changes == 'true'

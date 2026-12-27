@@ -453,7 +453,7 @@ test("applyWindowShortcutNewWindowPatch intercepts Ctrl+Alt+N before renderer an
       clearBoundsPersist: () => {},
       flatMap$1: () => (x) => x,
       requireWindow: (x) => x,
-      openNewWindow: { pipe: () => "openNewWindowEffect" },
+      openNewWindow: "openNewWindowEffect",
       runPromise: (e) => openCalls.push(e),
     };
     vm.runInNewContext(res.content, ctx);
@@ -702,7 +702,7 @@ function makeMenu(environment) {
   assert.equal(winTpl[0].submenu.at(-1).label, "Exit");
 });
 
-test("applyDesktopWindowMultiPatch only calls closeThreadPopouts when last window closes and prefers Effect catchCause", () => {
+test("applyDesktopWindowMultiPatch only calls closeThreadPopouts when last window closes and handles shortcut errors via Promise", () => {
   const multiWinFixture = `"use strict";
 const some = (v) => ({ _tag: "Some", value: v });
 const none$1 = () => ({ _tag: "None" });
@@ -715,8 +715,7 @@ const withSpan$2 = () => (x) => x;
 const asVoid = (x) => x;
 const mainWindowMutex = { withPermits: () => (x) => x };
 const DesktopWindow = { of: (x) => x };
-const catchCause$1 = /*#__PURE__*/ dual(2, (self, f) => streamCatch(self, f));
-const catchCause$3 = /*#__PURE__*/ dual(2, (self, f) => catchCauseUnary(self, f.length !== 1 ? (cause) => f(cause) : f));
+const catchCause$3 = /*#__PURE__*/ dual(2, (self, f) => new OnFailureImpl(self, f));
 
 function makeDesktopWindow() {
   let backendHasStarted = true;
@@ -768,7 +767,7 @@ function makeDesktopWindow() {
   assert.equal(dwRes.status, "applied");
   const wsRes = applyWindowShortcutNewWindowPatch(dwRes.content, { shortcutAccelerator: "CmdOrCtrl+Alt+N" });
   assert.equal(wsRes.status, "applied");
-  assert.match(wsRes.content, /catchCause\$3\(\(cause\) => logWindowWarning/);
+  assert.match(wsRes.content, /Promise\.resolve\(runPromise\(openNewWindow\)\)\.catch\(\(cause\) => Promise\.resolve\(runPromise\(logWindowWarning/);
 
   const windows = [];
   let popoutsClosedCount = 0;
@@ -1034,9 +1033,11 @@ function makeWindowIpc(electron, ElectronWindow) {
   assert.equal(applyWindowIpcMultiPatch(driftedReadMedia).status, "drift");
 });
 
-test("descriptors report drift instead of guessing Effect symbols and tolerate menu churn", () => {
+test("second-instance and window-shortcut work without Effect catchCause/logWarning symbols and tolerate menu churn", async () => {
   const noSymbolsClerk = `
 // src/app/DesktopClerk.ts
+const gen = (f) => f;
+var handleSecondInstance;
 handleSecondInstance = (argv, extra) => {
   runPromise(gen(function* () {
     const mainWindow = yield* electronWindow.currentMainOrFirst;
@@ -1045,8 +1046,23 @@ handleSecondInstance = (argv, extra) => {
 };
 `;
   const clerkRes = applySecondInstancePatch(noSymbolsClerk);
-  assert.equal(clerkRes.status, "drift");
-  assert.match(clerkRes.reason, /Effect helper symbols/);
+  assert.equal(clerkRes.status, "applied");
+  assert.match(clerkRes.content, /console\.warn\("\[t3code-new-window\] Could not open new window", cause\)/);
+
+  const clerkWarnings = [];
+  const clerkCtx = {
+    console: { warn: (...args) => clerkWarnings.push(args) },
+    runPromise: () => Promise.reject(new Error("boom-clerk")),
+    DesktopWindow: {},
+    electronWindow: {},
+    isSome: () => false,
+  };
+  vm.runInNewContext(clerkRes.content, clerkCtx);
+  clerkCtx.handleSecondInstance(["t3code", "--t3code-new-window"]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(clerkWarnings.length, 1);
+  assert.equal(clerkWarnings[0][0], "[t3code-new-window] Could not open new window");
+  assert.equal(clerkWarnings[0][1].message, "boom-clerk");
 
   const noCatchCauseShortcut = `
 // src/window/DesktopWindow.ts
@@ -1055,8 +1071,37 @@ window.webContents.on("before-input-event", (event, input) => {
 });
 `;
   const wsRes = applyWindowShortcutNewWindowPatch(noCatchCauseShortcut);
-  assert.equal(wsRes.status, "drift");
-  assert.match(wsRes.reason, /catchCause/);
+  assert.equal(wsRes.status, "applied");
+
+  const wsWarnings = [];
+  let beforeInputHandler = null;
+  const wsCtx = {
+    window: {
+      isDestroyed: () => false,
+      webContents: {
+        on: (_name, fn) => { beforeInputHandler = fn; },
+        setIgnoreMenuShortcuts: () => {},
+      },
+    },
+    environment: { platform: "linux" },
+    quitShortcutHandler: () => {},
+    openNewWindow: "open-new-window-effect",
+    logWindowWarning: (msg, meta) => ({ msg, meta }),
+    runPromise: (eff) => {
+      if (eff === "open-new-window-effect") return Promise.reject(new Error("boom-shortcut"));
+      wsWarnings.push(eff);
+      return Promise.resolve();
+    },
+  };
+  vm.runInNewContext(wsRes.content, wsCtx);
+  beforeInputHandler(
+    { preventDefault: () => {} },
+    { type: "keyDown", key: "n", code: "KeyN", control: true, meta: false, alt: true, shift: false, isAutoRepeat: false, isComposing: false },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(wsWarnings.length, 1);
+  assert.equal(wsWarnings[0].msg, "failed to open new window");
+  assert.equal(wsWarnings[0].meta.cause.message, "boom-shortcut");
 
   const extraItemsMenu = `
 // src/window/DesktopApplicationMenu.ts

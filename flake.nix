@@ -34,7 +34,7 @@
         };
 
         t3code = patchLib.patchT3code { };
-        t3code-strict = patchLib.patchT3code { strictPatches = true; };
+        t3code-strict = t3code.strict;
         t3code-nightly = patchLib.patchT3codeNightly { };
       in
       {
